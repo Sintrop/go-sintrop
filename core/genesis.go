@@ -321,6 +321,10 @@ func configOrDefault(g *genesisT.Genesis, ghash common.Hash) ctypes.ChainConfigu
 		return params.SepoliaChainConfig
 	case ghash == params.MintMeGenesisHash:
 		return params.MintMeChainConfig
+	case ghash == params.SintropGenesisHash:
+		return params.SintropChainConfig
+	case ghash == params.SequoiaGenesisHash:
+		return params.SequoiaChainConfig
 	default:
 		return params.AllEthashProtocolChanges
 	}
@@ -433,6 +437,10 @@ func CommitGenesisState(db ethdb.Database, triedb *triedb.Database, blockhash co
 			genesis = params.DefaultMintMeGenesisBlock()
 		case params.HoleskyGenesisHash:
 			genesis = params.DefaultHoleskyGenesisBlock()
+		case params.SintropGenesisHash:
+			genesis = params.DefaultSintropGenesisBlock()
+		case params.SequoiaGenesisHash:
+			genesis = params.DefaultSequoiaGenesisBlock()
 		}
 		if genesis != nil {
 			alloc = genesis.Alloc

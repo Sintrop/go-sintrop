@@ -91,6 +91,26 @@ func TestUnmarshalPubkey(t *testing.T) {
 	}
 }
 
+// TestUnmarshalPubkeyNotOnCurve checks that points not on secp256k1, and
+// coordinates outside the field, are rejected.
+func TestUnmarshalPubkeyNotOnCurve(t *testing.T) {
+	notOnCurve := make([]byte, 65)
+	notOnCurve[0] = 4
+	notOnCurve[32] = 1
+	notOnCurve[64] = 1
+	if key, err := UnmarshalPubkey(notOnCurve); err != errInvalidPubkey || key != nil {
+		t.Fatalf("point not on the curve: got %v, %v", key, err)
+	}
+	outsideField := make([]byte, 65)
+	outsideField[0] = 4
+	for i := 1; i < 65; i++ {
+		outsideField[i] = 0xff
+	}
+	if key, err := UnmarshalPubkey(outsideField); err != errInvalidPubkey || key != nil {
+		t.Fatalf("coordinates outside the field: got %v, %v", key, err)
+	}
+}
+
 func TestSign(t *testing.T) {
 	key, _ := HexToECDSA(testPrivHex)
 	addr := common.HexToAddress(testAddrHex)

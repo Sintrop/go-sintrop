@@ -175,7 +175,7 @@ func FromECDSA(priv *ecdsa.PrivateKey) []byte {
 // UnmarshalPubkey converts bytes to a secp256k1 public key.
 func UnmarshalPubkey(pub []byte) (*ecdsa.PublicKey, error) {
 	x, y := S256().Unmarshal(pub)
-	if x == nil {
+	if x == nil || !S256().IsOnCurve(x, y) {
 		return nil, errInvalidPubkey
 	}
 	return &ecdsa.PublicKey{Curve: S256(), X: x, Y: y}, nil

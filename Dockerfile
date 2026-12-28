@@ -4,7 +4,7 @@ ARG VERSION=""
 ARG BUILDNUM=""
 
 # Build Geth in a stock Go builder container
-FROM golang:1.22
+FROM golang:1.27
 
 RUN apt update && apt-get install -y gcc musl-dev git nano
 

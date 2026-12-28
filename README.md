@@ -10,10 +10,22 @@ operating mostly with renewable energy.
 
 ## Tutorials
 
-- How to run a Sintrop node [link](./tutorials/nodes/how-to-run-sintrop.md).
-- Run Sintrop with docker [link](./tutorials/nodes/run-sintrop-with-docker.md).
-- How to run a Sequoia testnet node [link](./tutorials/nodes/how-to-run-testnet-sequoia-node.md).
-- Run Sequoia with docker [link](./tutorials/nodes/run-sequoia-with-docker.md).
+- How to run a Sintrop node [link](./tutorials/en/nodes/how-to-run-sintrop.md) ([português](./tutorials/pt/nodes/como-rodar-um-node-na-sintrop.md)).
+- Run Sintrop with docker [link](./tutorials/en/nodes/run-sintrop-with-docker.md) ([português](./tutorials/pt/nodes/como-rodar-node-sintrop-com-docker.md)).
+- Run Sequoia testnet with docker [link](./tutorials/en/nodes/run-sequoia-with-docker.md) ([português](./tutorials/pt/nodes/como-rodar-sequoia-testnet-com-docker.md)).
+- How to run a bootnode [link](./tutorials/en/nodes/how-to-run-bootnode.md) ([português](./tutorials/pt/nodes/como-rodar-um-bootnode.md)).
+- How to solo mine Sintrop [link](./tutorials/en/mining/how-to-solo-mine-Sintrop.md) ([português](./tutorials/pt/mining/como-minerar-solo-Sintrop.md)).
+- Operation and commands [link](./tutorials/en/nodes/operation-and-commands.md) ([português](./tutorials/pt/nodes/comandos-e-operacoes.md)).
+
+## Running a node safely
+
+- Keep the HTTP and WebSocket RPC on `127.0.0.1` on any node that mines. Only the P2P port (25225, TCP and UDP) needs to be open.
+- On the Sintrop networks, transactions sent through the node's own RPC get no price exemption (as with `--txpool.nolocals`), unless `--txpool.locals` or `--txpool.nolocals=false` is given.
+- The node refuses to serve the `admin`, `debug`, `miner` or `personal` APIs on a non-loopback address unless `--rpc.allow-unsafe-public` is given.
+
+## Free SinGasDistributor claims
+
+The network has no base fee, so a transaction with gas price zero is valid. Nodes accept and mine one kind of such transaction: the first transaction of a wallet that holds no SIN, calling `claim()` on the SinGasDistributor contract (`0xEa5dF861568038860cc3c7FEe4f44E28C71Db31D`), when the contract says the claim would succeed (at most 200,000 gas, 64 such claims in the pool and 8 per block). Use `--sintrop.gasdistributor off` to turn it off, or `--sintrop.gasdistributor <address>` to use another distributor contract.
 
 ## CoreGeth: An Ethereum Protocol Provider
 

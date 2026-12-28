@@ -242,6 +242,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		return nil, err
 	}
 	eth.bloomIndexer.Start(eth.blockchain)
+	checkSintropMonetaryPolicy(eth.blockchain.Config())
 	// Handle artificial finality config override cases.
 	if n := config.OverrideECBP1100; n != nil {
 		if err := eth.blockchain.Config().SetECBP1100Transition(n); err != nil {
@@ -614,4 +615,23 @@ func (s *Ethereum) Stop() error {
 	s.eventMux.Stop()
 
 	return nil
+}
+
+// checkSintropMonetaryPolicy warns loudly when a node on the Sintrop network
+// runs with a stored chain configuration that lacks the ECIP-1017 reward
+// reduction at block 5,000,000, such as one started without --sintrop on a
+// database created before the rule existed. Such a node splits from the network
+// at that block.
+func checkSintropMonetaryPolicy(config ctypes.ChainConfigurator) {
+	if config.GetChainID() == nil || config.GetChainID().Cmp(params.SintropChainConfig.ChainID) != 0 {
+		return
+	}
+	want := params.SintropChainConfig.ECIP1017FBlock.Uint64()
+	got := config.GetEthashECIP1017Transition()
+	if got != nil && *got == want {
+		if rounds := config.GetEthashECIP1017EraRounds(); rounds != nil && *rounds == params.SintropChainConfig.ECIP1017EraRounds.Uint64() {
+			return
+		}
+	}
+	log.Error("Chain configuration lacks the Sintrop reward schedule (ECIP-1017 at block 5,000,000): this node will split from the network. Restart it with --sintrop", "ecip1017", got)
 }

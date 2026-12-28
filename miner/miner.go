@@ -58,6 +58,10 @@ type Config struct {
 	Noverify   bool           // Disable remote mining solution verification(only useful in ethash).
 
 	NewPayloadTimeout time.Duration // The maximum time allowance for creating a new payload
+
+	// SintropGasDistributor is the SinGasDistributor contract whose claim() is mined with a gas
+	// price of zero, a few per block, dropping the ones that revert (nil: off).
+	SintropGasDistributor *common.Address `toml:",omitempty"`
 }
 
 // DefaultConfig contains default settings for miner.

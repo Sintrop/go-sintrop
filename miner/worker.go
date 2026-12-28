@@ -108,6 +108,8 @@ type environment struct {
 	uncles   map[common.Hash]*types.Header
 	sidecars []*types.BlobTxSidecar
 	blobs    int
+
+	gasClaims int // free gas claims in the block
 }
 
 // copy creates a deep copy of environment.
@@ -118,6 +120,7 @@ func (env *environment) copy() *environment {
 		ancestors: env.ancestors.Clone(),
 		family:    env.family.Clone(),
 		tcount:    env.tcount,
+		gasClaims: env.gasClaims,
 		coinbase:  env.coinbase,
 		header:    types.CopyHeader(env.header),
 		receipts:  copyReceipts(env.receipts),
@@ -205,11 +208,12 @@ type intervalAdjust struct {
 // worker is the main object which takes care of submitting new work to consensus engine
 // and gathering the sealing result.
 type worker struct {
-	config      *Config
-	chainConfig ctypes.ChainConfigurator
-	engine      consensus.Engine
-	eth         Backend
-	chain       *core.BlockChain
+	config         *Config
+	chainConfig    ctypes.ChainConfigurator
+	gasDistributor *txpool.GasDistributor // SinGasDistributor whose claim() is mined with gas price zero (nil: off)
+	engine         consensus.Engine
+	eth            Backend
+	chain          *core.BlockChain
 
 	// Feeds
 	pendingLogsFeed event.Feed
@@ -290,6 +294,7 @@ func newWorker(config *Config, chainConfig ctypes.ChainConfigurator, engine cons
 	worker := &worker{
 		config:             config,
 		chainConfig:        chainConfig,
+		gasDistributor:     txpool.NewGasDistributor(config.SintropGasDistributor),
 		engine:             engine,
 		eth:                eth,
 		chain:              eth.BlockChain(),
@@ -904,6 +909,34 @@ func (w *worker) commitTransaction(env *environment, tx *types.Transaction) ([]*
 	return receipt.Logs, nil
 }
 
+// errGasClaimReverted is returned when a free gas claim reverts: unlike a
+// paid transaction, it is left out of the block, since it pays nothing.
+var errGasClaimReverted = errors.New("gas claim reverted")
+
+// commitGasClaim applies a free gas claim and keeps it only if it
+// succeeds. Applying a transaction finalises the state, which clears the journal
+// and leaves no way to undo it, so the claim is first tried on a copy.
+func (w *worker) commitGasClaim(env *environment, tx *types.Transaction) ([]*types.Log, error) {
+	var (
+		trial   = env.state.Copy()
+		gp      = new(core.GasPool).AddGas(env.gasPool.Gas())
+		gasUsed = env.header.GasUsed
+	)
+	receipt, err := core.ApplyTransaction(w.chainConfig, w.chain, &env.coinbase, gp, trial, env.header, tx, &gasUsed, *w.chain.GetVMConfig())
+	if err != nil {
+		return nil, err
+	}
+	if receipt.Status != types.ReceiptStatusSuccessful {
+		return nil, errGasClaimReverted
+	}
+	logs, err := w.commitTransaction(env, tx)
+	if err != nil {
+		return nil, err
+	}
+	env.gasClaims++
+	return logs, nil
+}
+
 func (w *worker) commitBlobTransaction(env *environment, tx *types.Transaction) ([]*types.Log, error) {
 	sc := tx.BlobTxSidecar()
 	if sc == nil {
@@ -1020,10 +1053,25 @@ func (w *worker) commitTransactions(env *environment, plainTxs, blobTxs *transac
 			txs.Pop()
 			continue
 		}
+		// Free gas claims are capped per block
+		isGasClaim := w.gasDistributor.Matches(tx)
+		if isGasClaim && env.gasClaims >= txpool.GasClaimMaxTxsPerBlock {
+			log.Trace("Gas claim limit reached for block", "hash", ltx.Hash)
+			txs.Pop()
+			continue
+		}
 		// Start executing the transaction
 		env.state.SetTxContext(tx.Hash(), env.tcount)
 
-		logs, err := w.commitTransaction(env, tx)
+		var (
+			logs []*types.Log
+			err  error
+		)
+		if isGasClaim {
+			logs, err = w.commitGasClaim(env, tx)
+		} else {
+			logs, err = w.commitTransaction(env, tx)
+		}
 		switch {
 		case errors.Is(err, core.ErrNonceTooLow):
 			// New head notification data race between the transaction pool and miner, shift

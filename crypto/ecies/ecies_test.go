@@ -427,3 +427,31 @@ func decode(s string) []byte {
 	}
 	return bytes
 }
+
+// TestDecryptPointNotOnCurve checks that a ciphertext whose ephemeral public key
+// is not on the curve is rejected before any scalar multiplication. A node used
+// to crash on such a key in the RLPx handshake (CVE-2025-24883).
+func TestDecryptPointNotOnCurve(t *testing.T) {
+	prv, err := GenerateKey(rand.Reader, DefaultCurve, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, err := Encrypt(rand.Reader, &prv.PublicKey, []byte("Hello, world."), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replace the ephemeral key by (1, 1), which is not on secp256k1
+	for i := 1; i < 65; i++ {
+		ct[i] = 0
+	}
+	ct[32] = 1
+	ct[64] = 1
+	if _, err := prv.Decrypt(ct, nil, nil); err != ErrInvalidPublicKey {
+		t.Fatalf("Decrypt with a point not on the curve: got %v, want %v", err, ErrInvalidPublicKey)
+	}
+	// GenerateShared must refuse it too
+	bad := &PublicKey{X: big.NewInt(1), Y: big.NewInt(1), Curve: prv.PublicKey.Curve, Params: prv.PublicKey.Params}
+	if _, err := prv.GenerateShared(bad, 16, 16); err != ErrInvalidPublicKey {
+		t.Fatalf("GenerateShared with a point not on the curve: got %v, want %v", err, ErrInvalidPublicKey)
+	}
+}
