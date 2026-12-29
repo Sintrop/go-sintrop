@@ -15,7 +15,7 @@ docker build --no-cache -t go-sintrop .
 
 ### Executar go-sintrop
 ```
-docker run -p=30303:30303 -p=8545:8545 -it -v /home/user/sequoia_volume:/go-sintrop/sequoia_node  go-sintrop
+docker run -p=30303:30303 -p=30303:30303/udp -p=127.0.0.1:8545:8545 -it -v /home/user/sequoia_volume:/go-sintrop/sequoia_node  go-sintrop
 ## Change /home/user/sequoia_volume to your dir
 ```
 ## GETH
@@ -25,12 +25,12 @@ docker run -p=30303:30303 -p=8545:8545 -it -v /home/user/sequoia_volume:/go-sint
 Change miner.etherbase to your wallet address and run the following command:
 
 ```
-geth --identity Sequoia --datadir ./sequoia_node --sequoia --syncmode "full" --networkid 1600 --cache=1024 --port 30303 -authrpc.addr localhost --authrpc.port 8551 --http.vhosts=* --http.addr "0.0.0.0" --http.port 8545 --http=true --miner.threads=1 --miner.etherbase=0x0000000000000000000000000000000000000000 console
+geth --identity Sequoia --datadir ./sequoia_node --sequoia --syncmode "full" --networkid 1600 --cache=1024 --port 30303 --authrpc.addr localhost --authrpc.port 8551 --http.vhosts=* --http.addr "0.0.0.0" --http.port 8545 --http=true --miner.threads=1 --miner.etherbase=0x0000000000000000000000000000000000000000 console
 ```
 
 ### Start a archive node
 ```
-geth --identity Sequoia --datadir ./sequoia_node --sequoia --syncmode "full" --networkid 1600 --cache=1024 --port 30303 --authrpc.addr localhost --authrpc.port 8551 --http.vhosts=* --http.addr "0.0.0.0" --http.port 8545 --http=true --http.api debug,net,eth,web3,txpool --ws=true --ws.addr 0.0.0.0 --ws.port 8546 --ws.origins "*" --gcmode=archive console
+geth --identity Sequoia --datadir ./sequoia_node --sequoia --syncmode "full" --networkid 1600 --cache=1024 --port 30303 --authrpc.addr localhost --authrpc.port 8551 --http.vhosts=* --http.addr "0.0.0.0" --http.port 8545 --http=true --http.api debug,net,eth,web3,txpool --ws=true --ws.addr 0.0.0.0 --ws.port 8546 --ws.origins "*" --gcmode=archive --rpc.allow-unsafe-public console
 ```
 
 ### Operate network

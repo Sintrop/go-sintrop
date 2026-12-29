@@ -2,7 +2,7 @@
 
 ### Requirements
 - Sintrop node running;
-- Local 8545 port allowed;
+- Node RPC enabled for this machine only (`--http --http.addr 127.0.0.1`), as in [How to run a Sintrop node](../nodes/how-to-run-sintrop.md). The mining software runs on the same machine; never open port 8545 to the internet;
 
 
 ### Set miner.etherbase
@@ -12,7 +12,7 @@ Before start mining, you need to set your miner.etherbase, the wallet address th
 To do it, you can pass the etherbase flag at the geth command when starting the node, or set it manually with the command:
 
 ```
-miner.setEtherbase('0xyourwalletaddress')
+miner.setEtherbase('0xYOUR_WALLET')
 ```
 
 ### Start and stop mining with CPU

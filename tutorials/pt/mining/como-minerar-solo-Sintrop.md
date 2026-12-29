@@ -2,7 +2,7 @@
 
 ### Requisitos
 - Sintrop node rodando;
-- Porta local 8545 liberada;
+- RPC do node ligado só na própria máquina (`--http --http.addr 127.0.0.1`), como no tutorial [Como rodar um node na Sintrop](../nodes/como-rodar-um-node-na-sintrop.md). O software de mineração roda na mesma máquina; nunca abra a porta 8545 para a internet;
 
 
 ### Setar miner.etherbase
@@ -12,7 +12,7 @@ Antes de começar a minerar, você precisa definir seu miner.etherbase, o endere
 Para fazer isso, você pode passar o sinalizador etherbase no comando geth ao iniciar o nó, ou defini-lo manualmente com o comando:
 
 ```
-miner.setEtherbase('0xsuacarteira')
+miner.setEtherbase('0xSUA_CARTEIRA')
 ```
 
 ### Iniciar e parar mineração com CPU

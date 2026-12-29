@@ -2,23 +2,27 @@
 
 ### Download GO-SINTROP
 
-Download the latest version o go-sintrop at the project repo [sintrop/go-sintrop](https://github.com/sintrop/go-sintrop).
+Download the latest version of go-sintrop at the project repo [sintrop/go-sintrop](https://github.com/sintrop/go-sintrop).
 
-Click at the 'Releases' tab to download the latest version. Choose the right file accordingly to your operating system.
+Click on the 'Releases' tab to download the latest version. Choose the right file for your operating system and check the `.sha256` file published with it.
 
 ### Run Sintrop
 
-Extract the file, and access the project path.
+Extract the file and open the project folder in a terminal.
 
-Change miner.etherbase to your wallet address and run the following command:
+Replace `0xYOUR_WALLET` with your wallet address and run the following command:
 
 ```
-./geth --identity Sintrop --datadir ./sintrop_node --sintrop --syncmode "full" --networkid 250225 --cache=1024 --port 25225 --http.vhosts=* --http.addr "0.0.0.0" --http.port 8545 --http=true --miner.threads=1 --miner.etherbase=0x0000000000000000000000000000000000000000 console
+./geth --identity Sintrop --datadir ./sintrop_node --sintrop --syncmode "full" --cache=1024 --port 25225 --http --http.addr 127.0.0.1 --http.port 8545 --http.api eth,net,web3 --miner.threads=1 --miner.etherbase=0xYOUR_WALLET console
 ```
 
-### How to stop the node
+This keeps the RPC (port 8545) open to this machine only, which is all the mining software needs. Do not use `--http.addr 0.0.0.0` or `--http.vhosts=*` on a mining node: anyone on the internet could use your node.
 
-To correctly pause and stop the node use the command:
+Open only port 25225, TCP and UDP, on your router or firewall. That is how the node talks to the network.
+
+### Stop the node
+
+To stop the node properly, use:
 
 ```
 ctrl + d
@@ -26,10 +30,9 @@ ctrl + d
 
 ### MINING
 
-
 ### Start and stop mining
 
-To start mining with CPU, run the following command at the geth console: 
+To start mining with CPU, run the following command at the console:
 
 ```
   miner.start()

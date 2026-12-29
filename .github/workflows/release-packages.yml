@@ -10,16 +10,39 @@ defaults:
   run:
     shell: bash
 
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
 jobs:
-  build-linux:
+  test:
+    name: Tests before release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Test the packages changed for Sintrop
+        run: go test ./crypto/... ./p2p/rlpx/... ./core/txpool/... ./miner/... ./cmd/utils/... ./params/... ./core/forkid/...
+
+  build:
     name: Build artifacts
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-26
-            BUILD_OS_NAME: osx
+            BUILD_OS_NAME: osx-arm64
+
+          - os: macos-15-intel
+            BUILD_OS_NAME: osx-amd64
 
           - os: ubuntu-22.04
             BUILD_OS_NAME: linux
@@ -31,48 +54,17 @@ jobs:
             BUILD_OS_NAME: win64
 
     steps:
-      - name: Checkout etclabscore/core-geth
-        uses: actions/checkout@v3
+      - name: Checkout Sintrop/go-sintrop
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # archive names come from the latest tag
 
-      - name: Set up Go 1.x
-        if: ${{ matrix.BUILD_OS_NAME != 'arm' }}
+      - name: Set up Go
         id: go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.21"
-
-      - name: Cache lookup (Linux/ARM)
-        uses: actions/cache@v3
-        if: ${{ matrix.BUILD_OS_NAME == 'linux' || matrix.BUILD_OS_NAME == 'arm'}}
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ matrix.BUILD_OS_NAME }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ matrix.BUILD_OS_NAME }}-go-
-
-      - name: Cache lookup (MacOS)
-        uses: actions/cache@v3
-        if: ${{ matrix.BUILD_OS_NAME == 'osx'}}
-        with:
-          path: |
-            ~/Library/Caches/go-build
-            ~/go/pkg/mod
-          key: ${{ matrix.BUILD_OS_NAME }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ matrix.BUILD_OS_NAME }}-go-
-
-      - name: Cache lookup (Windows)
-        uses: actions/cache@v3
-        if: ${{ matrix.BUILD_OS_NAME == 'win64'}}
-        with:
-          path: |
-            ~\AppData\Local\go-build
-            ~\go\pkg\mod
-          key: ${{ matrix.BUILD_OS_NAME }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ matrix.BUILD_OS_NAME }}-go-
+          go-version: '1.27'
+          cache: true
 
       - name: Build all packages (non ARM)
         if: ${{ matrix.BUILD_OS_NAME != 'arm' }}
@@ -85,32 +77,23 @@ jobs:
         run: |
           sudo apt-get update
 
-          sudo apt install gcc-multilib
-
-          sudo -E apt-get -yq --no-install-suggests --no-install-recommends --force-yes install gcc-arm-linux-gnueabi libc6-dev-armel-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get -yq --no-install-suggests --no-install-recommends install gcc-multilib gcc-arm-linux-gnueabi libc6-dev-armel-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           sudo ln -s /usr/include/asm-generic /usr/include/asm
 
-          echo "arm: This archive filepath is deprecated."
-          echo "     It will be removed, and will cease to be present"
-          echo "     as of the etclabscore/core-geth@v1.12.7 release."
-          echo "     The \*-arm5\* build should be used instead."
-          GOARM=5 go run build/ci.go install -dlgo -arch arm -cc arm-linux-gnueabi-gcc
-          env BUILD_OS_NAME=arm ./build/archive-signing.sh
-
-          GOARM=5 go run build/ci.go install -dlgo -arch arm -cc arm-linux-gnueabi-gcc
+          GOARM=5 go run build/ci.go install -arch arm -cc arm-linux-gnueabi-gcc
           env BUILD_OS_NAME=arm5 ./build/archive-signing.sh
-          GOARM=6 go run build/ci.go install -dlgo -arch arm -cc arm-linux-gnueabi-gcc
+          GOARM=6 go run build/ci.go install -arch arm -cc arm-linux-gnueabi-gcc
           env BUILD_OS_NAME=arm6 ./build/archive-signing.sh
-          GOARM=7 go run build/ci.go install -dlgo -arch arm -cc arm-linux-gnueabihf-gcc
+          GOARM=7 go run build/ci.go install -arch arm -cc arm-linux-gnueabihf-gcc
           env BUILD_OS_NAME=arm7 ./build/archive-signing.sh
-          go run build/ci.go install -dlgo -arch arm64 -cc aarch64-linux-gnu-gcc
+          go run build/ci.go install -arch arm64 -cc aarch64-linux-gnu-gcc
           env BUILD_OS_NAME=arm64 ./build/archive-signing.sh
 
-      - name: Print Core-Geth version (Linux/MacOS)
-        if: ${{ matrix.BUILD_OS_NAME == 'linux' || matrix.BUILD_OS_NAME == 'osx'}}
+      - name: Print go-sintrop version (Linux/MacOS)
+        if: ${{ matrix.BUILD_OS_NAME == 'linux' || startsWith(matrix.BUILD_OS_NAME, 'osx') }}
         run: ./build/bin/geth version
 
-      - name: Print Core-Geth version (Windows)
+      - name: Print go-sintrop version (Windows)
         if: ${{ matrix.BUILD_OS_NAME == 'win64' }}
         run: ./build/bin/geth.exe version
 
@@ -120,8 +103,13 @@ jobs:
         env:
           BUILD_OS_NAME: ${{ matrix.BUILD_OS_NAME }}
 
-      - name: Upload release sssets
-        uses: softprops/action-gh-release@v1
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "go-sintrop*.zip"
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
         with:
           draft: true
           files: go-sintrop*.zip*

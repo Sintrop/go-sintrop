@@ -135,6 +135,10 @@ type Config struct {
 	GlobalQueue  uint64 // Maximum number of non-executable transaction slots for all accounts
 
 	Lifetime time.Duration // Maximum amount of time non-executable transaction are queued
+
+	// SintropGasDistributor is the SinGasDistributor contract whose claim() is accepted with a
+	// gas price of zero from new, empty wallets (nil: no exception).
+	SintropGasDistributor *common.Address `toml:",omitempty"`
 }
 
 // DefaultConfig contains the default configurations for the transaction pool.
@@ -231,6 +235,9 @@ type LegacyPool struct {
 	initDoneCh      chan struct{}  // is closed once the pool is initialized (for tests)
 
 	changesSinceReorg int // A counter for how many drops we've performed in-between reorg.
+
+	gasDistributor *txpool.GasDistributor   // SinGasDistributor whose claim() is accepted with gas price zero (nil: off)
+	gasClaims      map[common.Hash]struct{} // Free claims tracked in the pool (pruned lazily)
 }
 
 type txpoolResetRequest struct {
@@ -259,6 +266,8 @@ func New(config Config, chain BlockChain) *LegacyPool {
 		reorgDoneCh:     make(chan chan struct{}),
 		reorgShutdownCh: make(chan struct{}),
 		initDoneCh:      make(chan struct{}),
+		gasDistributor:  txpool.NewGasDistributor(config.SintropGasDistributor),
+		gasClaims:       make(map[common.Hash]struct{}),
 	}
 	pool.locals = newAccountSet(pool.signer)
 	for _, addr := range config.Locals {
@@ -443,10 +452,16 @@ func (pool *LegacyPool) SetGasTip(tip *big.Int) {
 	if newTip.Cmp(old) > 0 {
 		// pool.priced is sorted by GasFeeCap, so we have to iterate through pool.all instead
 		drop := pool.all.RemotesBelowTip(tip)
+		removed := 0
 		for _, tx := range drop {
+			// Free gas claims are priced at zero on purpose
+			if pool.gasDistributor.Matches(tx) {
+				continue
+			}
 			pool.removeTx(tx.Hash(), false, true)
+			removed++
 		}
-		pool.priced.Removed(len(drop))
+		pool.priced.Removed(removed)
 	}
 	log.Info("Legacy pool tip threshold updated", "tip", newTip)
 }
@@ -549,7 +564,7 @@ func (pool *LegacyPool) Pending(filter txpool.PendingFilter) map[common.Address]
 		// If the miner requests tip enforcement, cap the lists now
 		if minTipBig != nil && !pool.locals.contains(addr) {
 			for i, tx := range txs {
-				if tx.EffectiveGasTipIntCmp(minTipBig, baseFeeBig) < 0 {
+				if tx.EffectiveGasTipIntCmp(minTipBig, baseFeeBig) < 0 && !pool.gasDistributor.Matches(tx) {
 					txs = txs[:i]
 					break
 				}
@@ -613,7 +628,7 @@ func (pool *LegacyPool) validateTxBasics(tx *types.Transaction, local bool) erro
 		MaxSize: txMaxSize,
 		MinTip:  pool.gasTip.Load().ToBig(),
 	}
-	if local {
+	if local || pool.gasDistributor.Matches(tx) {
 		opts.MinTip = new(big.Int)
 	}
 	if err := txpool.ValidateTransaction(tx, pool.currentHead.Load(), pool.signer, opts); err != nil {
@@ -657,7 +672,78 @@ func (pool *LegacyPool) validateTx(tx *types.Transaction, local bool) error {
 	if err := txpool.ValidateTransactionWithState(tx, pool.signer, opts); err != nil {
 		return err
 	}
+	if pool.gasDistributor.Matches(tx) {
+		return pool.validateGasClaim(tx)
+	}
 	return nil
+}
+
+// validateGasClaim checks that a free claim would succeed and that the pool has
+// room for it, both under its own limit and under what the distributor can still
+// serve in its window. The cheap state checks run before the contract call.
+func (pool *LegacyPool) validateGasClaim(tx *types.Transaction) error {
+	from, err := types.Sender(pool.signer, tx)
+	if err != nil {
+		return txpool.ErrInvalidSender
+	}
+	if err := pool.gasDistributor.CheckState(pool.currentState, from); err != nil {
+		return err
+	}
+	count := pool.gasClaimCount()
+	if count >= txpool.GasClaimMaxPoolTxs {
+		return txpool.ErrGasClaimsFull
+	}
+	left, err := pool.gasDistributor.CheckClaim(pool.chainconfig, pool.currentHead.Load(), pool.currentState, from)
+	if err != nil {
+		return err
+	}
+	if uint64(count) >= left {
+		return txpool.ErrGasClaimsFull
+	}
+	return nil
+}
+
+// gasClaimCount returns how many free claims the pool holds, forgetting those that
+// left the pool through any path.
+func (pool *LegacyPool) gasClaimCount() int {
+	for hash := range pool.gasClaims {
+		if pool.all.Get(hash) == nil {
+			delete(pool.gasClaims, hash)
+		}
+	}
+	return len(pool.gasClaims)
+}
+
+// recheckGasClaims drops the free claims that would no longer succeed on top of
+// the current head, such as when the window filled up, the distributor ran dry or the
+// wallet received SIN, and keeps no more than the window still allows.
+func (pool *LegacyPool) recheckGasClaims() {
+	if pool.gasDistributor == nil || pool.gasClaimCount() == 0 {
+		return
+	}
+	head := pool.currentHead.Load()
+	kept := uint64(0)
+	for hash := range pool.gasClaims {
+		tx := pool.all.Get(hash)
+		from, err := types.Sender(pool.signer, tx)
+		if err == nil {
+			err = pool.gasDistributor.CheckState(pool.currentState, from)
+		}
+		var left uint64
+		if err == nil {
+			left, err = pool.gasDistributor.CheckClaim(pool.chainconfig, head, pool.currentState, from)
+		}
+		if err == nil && kept >= left {
+			err = txpool.ErrGasClaimsFull
+		}
+		if err != nil {
+			log.Trace("Removed gas claim", "hash", hash, "err", err)
+			pool.removeTx(hash, true, true)
+			delete(pool.gasClaims, hash)
+			continue
+		}
+		kept++
+	}
 }
 
 // add validates a transaction and inserts it into the non-executable queue for later
@@ -677,7 +763,13 @@ func (pool *LegacyPool) add(tx *types.Transaction, local bool) (replaced bool, e
 	}
 	// Make the local flag. If it's from local source or it's from the network but
 	// the sender is marked as local previously, treat it as the local transaction.
-	isLocal := local || pool.locals.containsTx(tx)
+	// Free gas claims are never local: a wallet must not become exempt from
+	// the price rules just because its first transaction was a free claim.
+	isGasClaim := pool.gasDistributor.Matches(tx)
+	if isGasClaim {
+		local = false
+	}
+	isLocal := local || (!isGasClaim && pool.locals.containsTx(tx))
 
 	// If the transaction fails basic validation, discard it
 	if err := pool.validateTx(tx, isLocal); err != nil {
@@ -712,6 +804,11 @@ func (pool *LegacyPool) add(tx *types.Transaction, local bool) (replaced bool, e
 	}
 	// If the transaction pool is full, discard underpriced transactions
 	if uint64(pool.all.Slots()+numSlots(tx)) > pool.config.GlobalSlots+pool.config.GlobalQueue {
+		// A free claim never makes room for itself
+		if isGasClaim {
+			overflowedTxMeter.Mark(1)
+			return false, ErrTxPoolOverflow
+		}
 		// If the new transaction is underpriced, don't accept it
 		if !isLocal && pool.priced.Underpriced(tx) {
 			log.Trace("Discarding underpriced transaction", "hash", hash, "gasTipCap", tx.GasTipCap(), "gasFeeCap", tx.GasFeeCap())
@@ -800,6 +897,9 @@ func (pool *LegacyPool) add(tx *types.Transaction, local bool) (replaced bool, e
 	replaced, err = pool.enqueueTx(hash, tx, isLocal, true)
 	if err != nil {
 		return false, err
+	}
+	if isGasClaim {
+		pool.gasClaims[hash] = struct{}{}
 	}
 	// Mark local addresses and journal local transactions
 	if local && !pool.locals.contains(from) {
@@ -1296,6 +1396,7 @@ func (pool *LegacyPool) runReorg(done chan struct{}, reset *txpoolResetRequest, 
 	// because of another transaction (e.g. higher gas price).
 	if reset != nil {
 		pool.demoteUnexecutables()
+		pool.recheckGasClaims()
 		if reset.newHead != nil {
 			isLondon := pool.chainconfig.IsEnabled(pool.chainconfig.GetEIP1559Transition, new(big.Int).Add(reset.newHead.Number, big.NewInt(1)))
 			if isLondon {

@@ -274,6 +274,11 @@ func (BitCurve *BitCurve) Unmarshal(data []byte) (x, y *big.Int) {
 	}
 	x = new(big.Int).SetBytes(data[1 : 1+byteLen])
 	y = new(big.Int).SetBytes(data[1+byteLen:])
+	// Reject coordinates outside the field and points that are not on the
+	// curve: they make the scalar multiplication misbehave.
+	if x.Cmp(BitCurve.P) >= 0 || y.Cmp(BitCurve.P) >= 0 || !BitCurve.IsOnCurve(x, y) {
+		return nil, nil
+	}
 	return
 }
 

@@ -455,6 +455,12 @@ var (
 		Usage:    "Disables price exemptions for locally submitted transactions",
 		Category: flags.TxPoolCategory,
 	}
+	SintropGasDistributorFlag = &cli.StringFlag{
+		Name:     "sintrop.gasdistributor",
+		Usage:    `SinGasDistributor contract whose claim() is accepted and mined with gas price zero from new, empty wallets: "default" (the network's distributor), "off", or an address`,
+		Value:    "default",
+		Category: flags.TxPoolCategory,
+	}
 	TxPoolJournalFlag = &cli.StringFlag{
 		Name:     "txpool.journal",
 		Usage:    "Disk journal for local transaction to survive node restarts",
@@ -793,6 +799,11 @@ var (
 		Name:     "http.vhosts",
 		Usage:    "Comma separated list of virtual hostnames from which to accept requests (server enforced). Accepts '*' wildcard.",
 		Value:    strings.Join(node.DefaultConfig.HTTPVirtualHosts, ","),
+		Category: flags.APICategory,
+	}
+	RPCAllowUnsafePublicFlag = &cli.BoolFlag{
+		Name:     "rpc.allow-unsafe-public",
+		Usage:    "Allow serving the admin, debug, miner or personal APIs over HTTP or WebSocket on a non-loopback address (dangerous)",
 		Category: flags.APICategory,
 	}
 	HTTPApiFlag = &cli.StringFlag{
@@ -1597,6 +1608,7 @@ func SetNodeConfig(ctx *cli.Context, cfg *node.Config) {
 	setNodeUserIdent(ctx, cfg)
 	SetDataDir(ctx, cfg)
 	setSmartCard(ctx, cfg)
+	checkRPCExposure(ctx, cfg)
 
 	if ctx.IsSet(JWTSecretFlag.Name) {
 		cfg.JWTSecret = ctx.String(JWTSecretFlag.Name)
@@ -1962,6 +1974,128 @@ func CheckExclusive(ctx *cli.Context, args ...interface{}) {
 	}
 }
 
+// isSintropNetwork reports whether the flags select the Sintrop network or its
+// Sequoia test network.
+func isSintropNetwork(ctx *cli.Context) bool {
+	if ctx.Bool(SintropFlag.Name) || ctx.Bool(SequoiaFlag.Name) {
+		return true
+	}
+	if ctx.IsSet(NetworkIdFlag.Name) {
+		id := ctx.Uint64(NetworkIdFlag.Name)
+		return id == params.SintropChainConfig.NetworkID || id == params.SequoiaChainConfig.NetworkID
+	}
+	return false
+}
+
+// setSintropPolicy applies the transaction policy of the Sintrop networks: no
+// price exemption for transactions sent through the node's own RPC unless asked
+// for, and the free SinGasDistributor claim.
+func setSintropPolicy(ctx *cli.Context, cfg *ethconfig.Config) {
+	if isSintropNetwork(ctx) && !ctx.IsSet(TxPoolNoLocalsFlag.Name) && !ctx.IsSet(TxPoolLocalsFlag.Name) {
+		// Transactions sent through RPC are local, and local transactions skip the
+		// minimum gas price both in the pool and in the miner: on a node with a
+		// reachable RPC, anyone would get free transactions mined.
+		cfg.TxPool.NoLocals = true
+	}
+	distributor, err := sintropGasDistributor(ctx)
+	if err != nil {
+		Fatalf("Option %s: %v", SintropGasDistributorFlag.Name, err)
+	}
+	cfg.TxPool.SintropGasDistributor = distributor
+	cfg.Miner.SintropGasDistributor = distributor
+	if distributor != nil {
+		log.Info("Accepting free SinGasDistributor claims", "distributor", distributor.Hex())
+	}
+}
+
+// sintropGasDistributor resolves the --sintrop.gasdistributor flag.
+func sintropGasDistributor(ctx *cli.Context) (*common.Address, error) {
+	value := strings.TrimSpace(ctx.String(SintropGasDistributorFlag.Name))
+	switch strings.ToLower(value) {
+	case "off", "none", "":
+		return nil, nil
+	case "default":
+		var addr *common.Address
+		switch {
+		case ctx.Bool(SintropFlag.Name):
+			addr = params.SintropGasDistributorAddress
+		case ctx.Bool(SequoiaFlag.Name):
+			addr = params.SequoiaGasDistributorAddress
+		case ctx.IsSet(NetworkIdFlag.Name) && ctx.Uint64(NetworkIdFlag.Name) == params.SintropChainConfig.NetworkID:
+			addr = params.SintropGasDistributorAddress
+		case ctx.IsSet(NetworkIdFlag.Name) && ctx.Uint64(NetworkIdFlag.Name) == params.SequoiaChainConfig.NetworkID:
+			addr = params.SequoiaGasDistributorAddress
+		}
+		if addr == nil {
+			return nil, nil
+		}
+		cpy := *addr
+		return &cpy, nil
+	default:
+		if !common.IsHexAddress(value) {
+			return nil, fmt.Errorf(`invalid value %q: want "default", "off" or an address`, value)
+		}
+		addr := common.HexToAddress(value)
+		if addr == (common.Address{}) {
+			return nil, fmt.Errorf("invalid value %q: zero address", value)
+		}
+		return &addr, nil
+	}
+}
+
+// unsafePublicModules are API namespaces that must not be served on an address
+// reachable from other machines: they can rewind the chain, write files, stop
+// the node or change its settings.
+var unsafePublicModules = map[string]struct{}{
+	"admin":    {},
+	"debug":    {},
+	"miner":    {},
+	"personal": {},
+}
+
+// isLoopbackHost reports whether an RPC listen host only accepts local connections.
+func isLoopbackHost(host string) bool {
+	if host == "" || host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// checkRPCExposure refuses to serve dangerous APIs on a public address and warns
+// about public RPC on a mining node.
+func checkRPCExposure(ctx *cli.Context, cfg *node.Config) {
+	type endpoint struct {
+		name    string
+		host    string
+		modules []string
+	}
+	endpoints := []endpoint{
+		{"HTTP", cfg.HTTPHost, cfg.HTTPModules},
+		{"WebSocket", cfg.WSHost, cfg.WSModules},
+	}
+	for _, ep := range endpoints {
+		if ep.host == "" || isLoopbackHost(ep.host) {
+			continue
+		}
+		var unsafe []string
+		for _, module := range ep.modules {
+			if _, ok := unsafePublicModules[strings.ToLower(strings.TrimSpace(module))]; ok {
+				unsafe = append(unsafe, module)
+			}
+		}
+		if len(unsafe) > 0 {
+			if !ctx.Bool(RPCAllowUnsafePublicFlag.Name) {
+				Fatalf("%s RPC on %s would serve the %s API(s) to other machines. Serve them only on 127.0.0.1, or pass --%s to allow it", ep.name, ep.host, strings.Join(unsafe, ", "), RPCAllowUnsafePublicFlag.Name)
+			}
+			log.Warn("Serving unsafe RPC APIs on a public address", "endpoint", ep.name, "host", ep.host, "apis", strings.Join(unsafe, ","))
+		}
+		if ctx.Bool(MiningEnabledFlag.Name) {
+			log.Warn("Mining node with RPC on a public address: keep RPC on 127.0.0.1 or behind a firewall", "endpoint", ep.name, "host", ep.host)
+		}
+	}
+}
+
 // SetEthConfig applies eth-related command line flags to the config.
 func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 	// Avoid conflicting network flags
@@ -1974,6 +2108,7 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 	setTxPool(ctx, &cfg.TxPool)
 	setEthash(ctx, cfg)
 	setMiner(ctx, &cfg.Miner)
+	setSintropPolicy(ctx, cfg)
 	setRequiredBlocks(ctx, cfg)
 	setLes(ctx, cfg)
 
