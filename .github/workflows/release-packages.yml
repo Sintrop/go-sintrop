@@ -77,7 +77,7 @@ jobs:
         run: |
           sudo apt-get update
 
-          sudo apt-get -yq --no-install-suggests --no-install-recommends install gcc-multilib gcc-arm-linux-gnueabi libc6-dev-armel-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get -yq --no-install-suggests --no-install-recommends install gcc-arm-linux-gnueabi libc6-dev-armel-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           sudo ln -s /usr/include/asm-generic /usr/include/asm
 
           GOARM=5 go run build/ci.go install -arch arm -cc arm-linux-gnueabi-gcc
@@ -104,11 +104,13 @@ jobs:
           BUILD_OS_NAME: ${{ matrix.BUILD_OS_NAME }}
 
       - name: Attest build provenance
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "go-sintrop*.zip"
 
       - name: Upload release assets
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
         uses: softprops/action-gh-release@v2
         with:
           draft: true
